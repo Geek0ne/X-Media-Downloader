@@ -2,7 +2,7 @@
 
 > 批量下载 X (Twitter) 账号下的全部图片、视频和 GIF（含转发与引用推文），最高清晰度。`npm start` 一条命令启动本机模式：文件真正落盘、断点续传、失败可重试；也可作为纯静态页面部署。
 
-![License](https://img.shields.io/badge/license-MIT-blue) ![No Backend](https://img.shields.io/badge/backend-none-green) ![Free Deploy](https://img.shields.io/badge/deploy-Netlify%20%7C%20CF%20Pages-brightgreen) ![v3.4](https://img.shields.io/badge/version-3.4-orange) ![PWA](https://img.shields.io/badge/PWA-supported-blueviolet)
+![v3.4 · MIT · Netlify / CF Pages · PWA](https://img.shields.io/badge/v3.4-MIT%20%7C%20Netlify%2FCF%20Pages%20%7C%20PWA-orange)
 
 ---
 
