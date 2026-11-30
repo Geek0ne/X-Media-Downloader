@@ -1039,3 +1039,158 @@ describe('summarizeRequests', () => {
     expect(Utils.summarizeRequests(null).total).toBe(0);
   });
 });
+
+describe('可靠账号媒体解析', () => {
+  const original = {
+    rest_id: '900',
+    legacy: {
+      id_str: '900',
+      created_at: 'Wed Oct 10 20:19:24 +0000 2018',
+      full_text: '原始推文',
+      extended_entities: { media: [
+        { type: 'photo', id_str: 'p1', media_url_https: 'https://pbs.twimg.com/media/original.png?name=small' },
+        { type: 'video', id_str: 'v1', media_url_https: 'https://pbs.twimg.com/media/thumb.jpg',
+          video_info: { variants: [{ content_type: 'video/mp4', bitrate: 100, url: 'https://video.twimg.com/original.mp4' }] } },
+      ] },
+    },
+  };
+
+  test('转发取原始推文的图片和视频，并保留转发上下文', () => {
+    const retweet = {
+      rest_id: '1000',
+      legacy: { id_str: '1000', full_text: 'RT ...', retweeted_status_result: { result: original } },
+    };
+    const media = Utils.extractMedia([retweet]);
+    expect(media.images).toHaveLength(1);
+    expect(media.videos).toHaveLength(1);
+    expect(media.images[0]).toMatchObject({ tweetId: '900', repostId: '1000', isRetweet: true });
+    expect(new URL(media.images[0].url).pathname.endsWith('.png')).toBe(true);
+    expect(media.images[0].url).toContain('name=orig');
+  });
+
+  test('兼容 TweetWithVisibilityResults 包装', () => {
+    const wrapped = { __typename: 'TweetWithVisibilityResults', tweet: original };
+    expect(Utils.extractMedia([wrapped]).images).toHaveLength(1);
+  });
+
+  test('多图文件名带序号且保留原扩展名，不再互相覆盖', () => {
+    const media = Utils.extractMedia([original]);
+    const first = Utils.getFilename('alice', media.images[0]);
+    const second = Utils.getFilename('alice', { ...media.images[0], mediaIndex: 2 });
+    expect(first.endsWith('.png')).toBe(true);
+    expect(first).not.toBe(second);
+    expect(first).toContain('_1_');
+    expect(second).toContain('_2_');
+  });
+
+  test('不可用媒体明确跳过，不生成坏链接', () => {
+    const t = structuredClone(original);
+    t.legacy.extended_entities.media[0].ext_media_availability = { status: 'Unavailable' };
+    expect(Utils.extractMedia([t]).images).toHaveLength(0);
+  });
+
+  test('相同 mediaId 跨转发去重', () => {
+    expect(Utils.mediaKey({ type: 'image', mediaId: 'p1', url: 'https://a/1' }))
+      .toBe(Utils.mediaKey({ type: 'image', mediaId: 'p1', url: 'https://a/2' }));
+  });
+});
+
+describe('时间线兼容与请求恢复', () => {
+  test('解析 TimelineTimelineModule 内的推文', () => {
+    const timeline = { data: { user: { result: { timeline_v2: { timeline: { instructions: [{
+      type: 'TimelineAddEntries', entries: [{ content: { entryType: 'TimelineTimelineModule', items: [
+        { item: { itemContent: { tweet_results: { result: { rest_id: 'module-1' } } } } },
+      ] } }],
+    }] } } } } } };
+    expect(Utils.flattenTweets(timeline).map(t => t.rest_id)).toEqual(['module-1']);
+  });
+
+  test('TimelineReplaceEntry 也能提供 Bottom cursor', () => {
+    const timeline = { data: { user: { result: { timeline_v2: { timeline: { instructions: [{
+      type: 'TimelineReplaceEntry', entry: { content: {
+        entryType: 'TimelineTimelineCursor', cursorType: 'Bottom', value: 'replacement-cursor',
+      } },
+    }] } } } } } };
+    expect(Utils.getNextCursor(timeline)).toBe('replacement-cursor');
+  });
+
+  test('带 errors 但 data 可用时允许保留整页', () => {
+    expect(Utils.hasUsableData({ data: { user: { result: { rest_id: '1' } } }, errors: [{}] })).toBe(true);
+    expect(Utils.hasUsableData({ data: { user: {} }, errors: [{}] })).toBe(false);
+  });
+
+  test('限流优先服从 Retry-After', () => {
+    expect(Utils.retryDelay(new Headers({ 'retry-after': '12' }), 1)).toBe(12000);
+  });
+
+  test('无限流头时使用二次退避', () => {
+    expect(Utils.retryDelay(new Headers(), 1)).toBe(2000);
+    expect(Utils.retryDelay(new Headers(), 2)).toBe(8000);
+    expect(Utils.retryDelay(new Headers(), 3)).toBe(18000);
+  });
+
+  test('429 带 errors 时仍归为限流而非 hash 失效', () => {
+    const e = Utils.classifyApiError('UserTweets', 429, { errors: [{ message: 'Rate limit exceeded' }] });
+    expect(e.message).toContain('限流');
+    expect(e.isHashBroken).toBeFalsy();
+  });
+});
+
+describe('转发与引用推文的媒体', () => {
+  const media = (id, type = 'photo') => type === 'photo'
+    ? [{ id_str: id, type, media_url_https: `https://pbs.twimg.com/media/${id}.jpg`, original_info: { width: 10, height: 10 } }]
+    : [{
+      id_str: id, type, media_url_https: `https://pbs.twimg.com/media/${id}.jpg`,
+      video_info: { variants: [{ content_type: 'video/mp4', url: `https://video.twimg.com/${id}.mp4`, bitrate: 320000 }] },
+    }];
+  const tweet = (id, extra = {}) => ({
+    __typename: 'Tweet', rest_id: id,
+    core: { user_results: { result: { legacy: { screen_name: 'alice' } } } },
+    legacy: { id_str: id, created_at: 'Wed Jan 01 10:00:00 +0000 2025', full_text: 'hi', ...extra },
+  });
+
+  test('TweetTimelineEntry（时间线里的转发条目）能取到原推媒体并标记转发', () => {
+    const entry = { __typename: 'TweetTimelineEntry', tweet_results: { result: tweet('777', { extended_entities: { media: media('pic1') } }) } };
+    const { images } = Utils.extractMedia([entry]);
+    expect(images).toHaveLength(1);
+    expect(images[0]).toMatchObject({ tweetId: '777', isRetweet: true, isQuote: false, author: 'alice', mediaIndex: 1 });
+  });
+
+  test('retweeted_status_result 形态保留转发者推文 id', () => {
+    const rt = tweet('888', { full_text: 'RT @bob: look', retweeted_status_result: { result: tweet('777', { extended_entities: { media: media('pic1') } }) } });
+    const { images } = Utils.extractMedia([rt]);
+    expect(images[0]).toMatchObject({ tweetId: '777', isRetweet: true, repostId: '888', repostUrl: 'https://x.com/i/status/888' });
+  });
+
+  test('引用推文里的媒体单独成项，并标记为引用', () => {
+    const quote = tweet('999', {
+      extended_entities: { media: media('own') },
+      quoted_status_result: { result: tweet('555', { extended_entities: { media: media('quoted') } }) },
+    });
+    const { images } = Utils.extractMedia([quote]);
+    expect(images.map(i => [i.tweetId, i.isQuote, i.isRetweet])).toEqual([['999', false, false], ['555', true, false]]);
+  });
+
+  test('关闭转发收录时只保留账号自己发的', () => {
+    const entry = { __typename: 'TweetTimelineEntry', tweet_results: { result: tweet('777', { extended_entities: { media: media('rt') } }) } };
+    const quote = tweet('999', {
+      extended_entities: { media: media('own') },
+      quoted_status_result: { result: tweet('555', { extended_entities: { media: media('q') } }) },
+    });
+    const { images } = Utils.extractMedia([entry, quote, tweet('1000', { extended_entities: { media: media('plain') } })], { includeReposts: false });
+    expect(images.map(i => i.tweetId)).toEqual(['999', '1000']);
+  });
+
+  test('引用推文的视频也能取到最高码率 mp4', () => {
+    const quote = tweet('999', { quoted_status_result: { result: tweet('555', { extended_entities: { media: media('clip', 'video') } }) } });
+    const { videos } = Utils.extractMedia([quote]);
+    expect(videos[0]).toMatchObject({ tweetId: '555', type: 'video', isQuote: true, url: 'https://video.twimg.com/clip.mp4' });
+  });
+
+  test('文件名带多图序号，避免同一推文的多张图互相覆盖', () => {
+    const multi = tweet('999', { extended_entities: { media: [...media('a'), ...media('b')] } });
+    const { images } = Utils.extractMedia([multi]);
+    const names = images.map(i => Utils.getFilename('alice', i));
+    expect(names).toEqual(['alice_999_1_Wed_Jan_01.jpg', 'alice_999_2_Wed_Jan_01.jpg']);
+  });
+});

@@ -1,9 +1,12 @@
 {
   "name": "x-media-downloader",
-  "version": "3.3.0",
-  "description": "X (Twitter) 媒体下载器 - 单页应用，可部署到 Netlify/Cloudflare Pages",
+  "version": "3.4.0",
+  "description": "X (Twitter) 媒体下载器 - 本机模式一条命令启动、真正落盘续传；也可作为纯静态页面部署",
   "main": "index.html",
+  "bin": { "xmd": "lib/server.mjs" },
+  "engines": { "node": ">=18" },
   "scripts": {
+    "start": "node lib/server.mjs",
     "dev": "python3 -m http.server 8000",
     "serve": "npx serve -p 8000 -s .",
     "test": "npm test --prefix tests",

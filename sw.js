@@ -1,7 +1,7 @@
 // X Media Downloader - Service Worker
 // 策略：network-first（API 请求），cache-first（静态资源）
 
-const CACHE_VERSION = 'xmd-v3.3.0';
+const CACHE_VERSION = 'xmd-v3.4.0';
 const STATIC_CACHE = `${CACHE_VERSION}-static`;
 const RUNTIME_CACHE = `${CACHE_VERSION}-runtime`;
 
@@ -49,6 +49,9 @@ self.addEventListener('fetch', event => {
 
   // 跳过非 GET 请求
   if (request.method !== 'GET') return;
+
+  // 本机启动器的 API：状态随时会变（已下载清单等），绝不能缓存
+  if (url.pathname.startsWith('/api/')) return;
 
   // X API 请求：network-only（绝对不能用缓存，否则数据错乱）
   if (url.hostname.includes('x.com') || url.hostname.includes('twitter.com')) {

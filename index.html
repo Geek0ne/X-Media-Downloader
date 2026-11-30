@@ -433,6 +433,19 @@ body {
   margin-bottom: 4px;
   line-height: 1.4;
 }
+.media-badge {
+  display: inline-block;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.08);
+  opacity: 0.85;
+  margin-bottom: 4px;
+  word-break: break-all;
+}
+#downloadAllBtn.running {
+  opacity: 0.85;
+}
 .media-tweet-link:hover { text-decoration: underline; }
 .media-text {
   font-size: 12px;
@@ -817,6 +830,15 @@ body {
     <button id="installBtn" class="install-btn" title="安装为桌面应用" style="display: none; right: 90px;">📥 安装</button>
   </div>
 
+  <!-- 本机模式横幅：通过 `npm start` 启动器打开时显示 -->
+  <div id="launcherBanner" class="section" style="display: none; padding: 10px 14px;">
+    <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap;">
+      <strong id="launcherTitle">🖥️ 本机模式</strong>
+      <span id="launcherText" style="font-size: 13px; opacity: 0.85;"></span>
+      <button id="openFolderBtn" class="btn btn-secondary btn-sm" style="display: none;">打开保存目录</button>
+    </div>
+  </div>
+
   <!-- Cookie 配置 -->
   <div class="section">
     <div class="section-title"><span class="num">1</span>配置 Cookie</div>
@@ -827,6 +849,7 @@ body {
     <div class="checkbox-row">
       <label><input type="checkbox" id="rememberCookie" checked> 记住 Cookie</label>
       <label><input type="checkbox" id="incrementalMode"> 增量抓取（只拉新推文）</label>
+      <label title="同时抓取「帖子」时间线，把转发与引用推文里的图片、视频也收进来"><input type="checkbox" id="includeRetweets" checked> 包含转发 / 引用推文</label>
     </div>
   </div>
 
@@ -880,6 +903,9 @@ body {
         <input type="text" id="hashBookmarksInput" class="input" placeholder="Bookmarks hash" autocomplete="off">
         <input type="text" id="hashFollowingInput" class="input" placeholder="Following hash" autocomplete="off">
       </div>
+      <div class="form-row" style="margin-bottom: 8px;">
+        <input type="text" id="hashTweetsInput" class="input" placeholder="UserTweets hash（转发/引用抓取用，可留空）" autocomplete="off">
+      </div>
       <div class="form-row">
         <button id="saveHashBtn" class="btn btn-sm">保存</button>
         <button id="testHashBtn" class="btn btn-secondary btn-sm">检测当前 hash</button>
@@ -896,7 +922,9 @@ body {
           5. URL 形如
           <code>.../graphql/&lt;hash&gt;/UserByScreenName?variables=...</code><br>
           6. 把 <code>&lt;hash&gt;</code> 那段（中间那一长串）填进来<br><br>
-          <code>UserMedia</code> 同理，筛选 <code>UserMedia</code> 即可。
+          <code>UserMedia</code> 同理，筛选 <code>UserMedia</code> 即可；
+          <code>UserTweets</code> 筛选 <code>UserTweets</code>（打开目标账号主页，往下滚动就会触发）。<br><br>
+          用 <code>npm start</code> 的本机模式时，抓取前会<strong>自动从 X 前端解析最新 hash</strong>，一般不用手动填。
         </p>
       </details>
     </div>
@@ -977,6 +1005,7 @@ body {
 
     <div class="action-bar">
       <button id="downloadAllBtn" class="btn">📥 全部下载</button>
+      <button id="retryFailedBtn" class="btn btn-secondary" style="display: none;">🔁 重试失败项</button>
       <button id="downloadZipBtn" class="btn btn-success">📦 打包 ZIP 下载</button>
       <button id="exportJsonBtn" class="btn btn-secondary">📋 导出清单</button>
       <button id="exportTweetsBtn" class="btn btn-secondary">📝 导出推文原文</button>
@@ -1035,6 +1064,7 @@ const state = {
   gifs: [],
   following: [],  // 关注列表抓取结果
   downloaded: new Set(),
+  failedDownloads: [],  // 本机模式下落盘失败的媒体，可一键重试
   isFetching: false,
   abortController: null,
   userId: null,
@@ -1201,6 +1231,8 @@ const API_BASE = 'https://api.x.com/graphql';
 const DEFAULT_QUERIES = {
   UserByScreenName: 'GazOglcBvgLigl3ywt6b3x4Qb4OYxqKAhhD1AXgc40K0-7R3qA8iWA',
   UserMedia: 'dexO_2tohK86JDudXXG3GRxZTrIuKtONB3vYJclbcQoO0JEhIiOtA1HUluB0dYyG',
+  // 帖子时间线：包含转发与引用推文。hash 过期时本机模式会自动解析，静态模式需手动填
+  UserTweets: 'V7H0Ap3_Hh2FyS75OCDO3Q',
   Bookmarks: 'vvgIHIejOsbp0Dn5KytkZg',
   Following: '9l9tzqLGQU9eutAJffqqMw',
 };
@@ -1209,6 +1241,7 @@ const QUERY_KEYS = Object.keys(DEFAULT_QUERIES);
 const HASH_INPUT_IDS = {
   UserByScreenName: 'hashUserInput',
   UserMedia: 'hashMediaInput',
+  UserTweets: 'hashTweetsInput',
   Bookmarks: 'hashBookmarksInput',
   Following: 'hashFollowingInput',
 };
@@ -1264,7 +1297,9 @@ function saveQueryHashes() {
   for (const k of QUERY_KEYS) {
     const v = $(HASH_INPUT_IDS[k]).value.trim();
     if (!v) {
-      toast('四个 hash 都要填，别留空', 'error');
+      // UserTweets 只在勾选「包含转发」时才会用到，允许留空沿用默认值
+      if (k === 'UserTweets') { values[k] = QUERIES[k]; continue; }
+      toast('hash 不能留空', 'error');
       return false;
     }
     values[k] = v;
@@ -1306,6 +1341,15 @@ async function testQueryHashes() {
   btn.disabled = true;
   setHashStatus('检测中…');
   try {
+    // 本机模式：先从 X 前端自动刷新 hash，再用最新值检测
+    if (launcherInfo) {
+      try {
+        const changed = await autoResolveQueries(cookie);
+        if (changed.length) log(`✓ 已从 X 前端自动更新 hash：${changed.join(', ')}`, 'success');
+      } catch (e) {
+        log(`ℹ️ 自动解析 hash 失败（${e.message}），继续用当前 hash 检测`, 'warn');
+      }
+    }
     const variables = { screen_name: 'elonmusk', withSafetyModeUserFields: true };
     const features = {
       hidden_profile_likes_enabled: true,
@@ -1322,15 +1366,7 @@ async function testQueryHashes() {
     const url = `${API_BASE}/${QUERIES.UserByScreenName}/UserByScreenName`
       + `?variables=${encodeURIComponent(JSON.stringify(variables))}`
       + `&features=${encodeURIComponent(JSON.stringify(features))}`;
-    const resp = await fetch(url, {
-      method: 'GET',
-      headers: {
-        'authorization': `Bearer ${BEARER_TOKEN}`,
-        'cookie': cookie,
-        'x-twitter-active-user': 'yes',
-        'x-twitter-client-language': 'en',
-      },
-    });
+    const resp = await apiFetch(url, cookie);
     const data = await resp.json().catch(() => null);
     if (!resp.ok || (Array.isArray(data?.errors) && data.errors.length)) {
       const err = classifyApiError('UserByScreenName', resp.status, data);
@@ -1388,6 +1424,89 @@ window.addEventListener('unhandledrejection', (e) => {
   Mon.recordError('promise', e.reason?.message || String(e.reason));
 });
 
+// =============================================================================
+// 本机模式（npm start 启动器）
+// 普通浏览器里页面发不出 Cookie 请求头，有登录态要求的接口必须经本机代理；
+// 文件也由启动器直接落盘、支持断点续传。没有启动器时自动退回静态模式。
+// =============================================================================
+let launcherInfo = null;      // { ok, version, downloadDir }
+let resolveInFlight = null;    // 进行中的 queryId 自动解析
+let resolvedAt = 0;            // 上次成功解析的时间，30 分钟内不重复解析
+
+async function apiFetch(url, cookie, { signal } = {}) {
+  if (!launcherInfo) {
+    return fetch(url, {
+      method: 'GET',
+      headers: {
+        'authorization': `Bearer ${BEARER_TOKEN}`,
+        'cookie': cookie,
+        'x-twitter-active-user': 'yes',
+        'x-twitter-client-language': 'en',
+      },
+      signal,
+    });
+  }
+  const resp = await fetch('/api/gql', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url, cookie, bearer: BEARER_TOKEN }),
+    signal,
+  });
+  const payload = await resp.json().catch(() => null);
+  if (!resp.ok || !payload) {
+    throw new Error(payload?.error ? `本机启动器：${payload.error}` : `本机启动器请求失败（HTTP ${resp.status}）`);
+  }
+  // 包成 Response 的形状，现有的错误分类 / 重试逻辑原样复用
+  return {
+    ok: payload.status >= 200 && payload.status < 300,
+    status: payload.status,
+    json: async () => payload.body,
+    rateLimit: payload.rateLimit || {},
+  };
+}
+
+async function detectLauncher() {
+  try {
+    const resp = await fetch('/api/health', { cache: 'no-store' });
+    if (!resp.ok) return;
+    const info = await resp.json();
+    if (!info?.ok) return;
+    launcherInfo = info;
+    $('launcherBanner').style.display = '';
+    $('launcherText').textContent = `文件直接保存到本机目录「${info.downloadDir}/<用户名>/」，支持断点续传；` +
+      `请求经本机代理转发，Cookie 不会离开你的电脑。`;
+    $('downloadAllBtn').textContent = '📥 全部下载到本机';
+    // 已记住 Cookie：后台静默刷新 queryId，省去手动更新 hash
+    const remembered = $('cookieInput').value.trim();
+    if (remembered) autoResolveQueries(remembered).catch(() => {});
+  } catch { /* 静态模式 */ }
+}
+
+// 从 X 前端 bundle 解析最新 queryId 并立即生效（仅本机模式）
+async function autoResolveQueries(cookie) {
+  if (!launcherInfo) return [];
+  if (Date.now() - resolvedAt < 30 * 60 * 1000) return [];
+  if (!resolveInFlight) {
+    resolveInFlight = (async () => {
+      const resp = await fetch('/api/resolve-queries', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ cookie, bearer: BEARER_TOKEN }),
+      });
+      const data = await resp.json().catch(() => null);
+      if (!resp.ok) throw new Error(data?.error || `解析失败（HTTP ${resp.status}）`);
+      const changed = [];
+      for (const [name, id] of Object.entries(data.queries || {})) {
+        if (QUERIES[name] && QUERIES[name] !== id) { QUERIES[name] = id; changed.push(name); }
+        if (HASH_INPUT_IDS[name]) $(HASH_INPUT_IDS[name]).value = id;
+      }
+      resolvedAt = Date.now();
+      return changed;
+    })().finally(() => { resolveInFlight = null; });
+  }
+  return resolveInFlight;
+}
+
 // 通用 GraphQL 请求：带耗时/成败观测、限流重试、错误分类。
 // 抓取函数只管拼 variables/features，重复的分页重试样板都收在这里。
 // 返回的是「传 cursor 出请求」的函数：const req = gqlRequest(...); const data = await req(cursor);
@@ -1407,23 +1526,14 @@ function gqlRequest(label, queryName, { variables, features, fieldToggles }, { s
     const started = performance.now();
     let resp;
     try {
-      resp = await fetch(buildUrl(cursor), {
-        method: 'GET',
-        headers: {
-          'authorization': `Bearer ${BEARER_TOKEN}`,
-          'cookie': $('cookieInput').value.trim(),
-          'x-twitter-active-user': 'yes',
-          'x-twitter-client-language': 'en',
-        },
-        signal,
-      });
+      resp = await apiFetch(buildUrl(cursor), $('cookieInput').value.trim(), { signal });
     } catch (e) {
       Mon.recordRequest(label, performance.now() - started, false);
       throw e;
     }
 
     if ((resp.status === 429 || resp.status === 503) && n <= state.maxRetries) {
-      const wait = (n * n) * 2; // 2s, 8s, 18s
+      const wait = Number(resp.rateLimit?.retryAfter) || (n * n) * 2; // 2s, 8s, 18s
       log(`⏳ 限流 (${resp.status})，${wait}s 后重试 (${n}/${state.maxRetries})`, 'warn');
       await new Promise(r => setTimeout(r, wait * 1000));
       return attempt(cursor, n + 1);
@@ -1500,22 +1610,13 @@ async function getUserId(username, cookie, attempt = 1) {
   let recorded = false;
   const started = performance.now();
   try {
-    const resp = await fetch(url, {
-      method: 'GET',
-      headers: {
-        'authorization': `Bearer ${BEARER_TOKEN}`,
-        'cookie': cookie,
-        'x-twitter-active-user': 'yes',
-        'x-twitter-client-language': 'en',
-      },
-      signal: state.abortController.signal,
-    });
+    const resp = await apiFetch(url, cookie, { signal: state.abortController.signal });
     Mon.recordRequest('UserByScreenName', performance.now() - started, resp.ok);
     recorded = true;
 
     if (resp.status === 429 || resp.status === 503) {
       if (attempt <= state.maxRetries) {
-        const wait = (attempt * attempt) * 2; // 2s, 8s, 18s
+        const wait = Number(resp.rateLimit?.retryAfter) || (attempt * attempt) * 2; // 2s, 8s, 18s
         log(`⏳ 限流 (${resp.status})，${wait}s 后重试 (${attempt}/${state.maxRetries})`, 'warn');
         await new Promise(r => setTimeout(r, wait * 1000));
         return getUserId(username, cookie, attempt + 1);
@@ -1543,7 +1644,7 @@ async function getUserId(username, cookie, attempt = 1) {
       screenName: user.legacy.screen_name,
     };
   } catch (e) {
-    if (e.name === 'AbortError') throw e;
+    if (e.name === 'AbortError' || e.isAuthError || e.isHashBroken) throw e;
     if (!recorded) Mon.recordRequest('UserByScreenName', performance.now() - started, false);
     if (attempt <= state.maxRetries) {
       log(`⚠️ 请求失败，3s 后重试: ${e.message}`, 'warn');
@@ -1554,7 +1655,8 @@ async function getUserId(username, cookie, attempt = 1) {
   }
 }
 
-async function getUserMedia(userId, cookie, count, cursor = null, attempt = 1) {
+// 拉一页时间线。queryName 用 UserMedia（媒体页）或 UserTweets（帖子页，含转发/引用）
+async function getTimelinePage(userId, cookie, count, cursor = null, attempt = 1, queryName = 'UserMedia') {
   const variables = {
     userId: userId,
     count: count,
@@ -1566,75 +1668,47 @@ async function getUserMedia(userId, cookie, count, cursor = null, attempt = 1) {
   };
   if (cursor) variables.cursor = cursor;
 
-  const features = {
-    responsive_web_graphql_exclude_directive_enabled: true,
-    verified_phone_label_enabled: false,
-    creator_subscriptions_tweet_preview_api_enabled: true,
-    responsive_web_graphql_timeline_navigation_enabled: true,
-    responsive_web_graphql_skip_user_profile_image_extensions_enabled: false,
-    communities_web_enable_tweet_community_results_fetch: true,
-    c9s_tweet_anatomy_moderator_badge_enabled: true,
-    articles_graphql_enabled: true,
-    longform_notetweets_consumption_enabled: true,
-    responsive_web_twitter_article_tweet_consumption_enabled: true,
-    tweet_awards_web_tipping_enabled: false,
-    creator_subscriptions_quote_tweet_preview_enabled: false,
-    freedom_of_speech_not_reach_fetch_enabled: true,
-    standardized_nudges_misinfo: true,
-    tweet_with_visibility_results_prefer_gql_limited_actions_policy_enabled: true,
-    rweb_video_timestamps_enabled: true,
-    longform_notetweets_rich_text_read_enabled: true,
-    longform_notetweets_inline_media_enabled: true,
-    responsive_web_enhance_cards_enabled: false,
-  };
-
-  const url = `${API_BASE}/${QUERIES.UserMedia}/UserMedia?variables=${encodeURIComponent(JSON.stringify(variables))}&features=${encodeURIComponent(JSON.stringify(features))}`;
+  const url = `${API_BASE}/${QUERIES[queryName]}/${queryName}?variables=${encodeURIComponent(JSON.stringify(variables))}&features=${encodeURIComponent(JSON.stringify(GQL_FEATURES_BASE))}`;
 
   let recorded = false;
   const started = performance.now();
   try {
-    const resp = await fetch(url, {
-      method: 'GET',
-      headers: {
-        'authorization': `Bearer ${BEARER_TOKEN}`,
-        'cookie': cookie,
-        'x-twitter-active-user': 'yes',
-        'x-twitter-client-language': 'en',
-      },
-      signal: state.abortController.signal,
-    });
-    Mon.recordRequest('UserMedia', performance.now() - started, resp.ok);
+    const resp = await apiFetch(url, cookie, { signal: state.abortController.signal });
+    Mon.recordRequest(queryName, performance.now() - started, resp.ok);
     recorded = true;
 
     if (resp.status === 429 || resp.status === 503) {
       if (attempt <= state.maxRetries) {
-        const wait = (attempt * attempt) * 3;
+        const wait = Number(resp.rateLimit?.retryAfter) || (attempt * attempt) * 3;
         log(`⏳ 限流 (${resp.status})，${wait}s 后重试 (${attempt}/${state.maxRetries})`, 'warn');
         await new Promise(r => setTimeout(r, wait * 1000));
-        return getUserMedia(userId, cookie, count, cursor, attempt + 1);
+        return getTimelinePage(userId, cookie, count, cursor, attempt + 1, queryName);
       }
     }
 
     const data = await resp.json().catch(() => null);
-    if (!resp.ok) throw classifyApiError('UserMedia', resp.status, data);
+    if (!resp.ok) throw classifyApiError(queryName, resp.status, data);
     if (Array.isArray(data?.errors) && data.errors.length) {
-      throw classifyApiError('UserMedia', resp.status, data);
+      throw classifyApiError(queryName, resp.status, data);
     }
     return data;
   } catch (e) {
-    if (e.name === 'AbortError') throw e;
-    if (!recorded) Mon.recordRequest('UserMedia', performance.now() - started, false);
+    // 鉴权失败 / hash 过期重试也没用，直接上抛让上层处理
+    if (e.name === 'AbortError' || e.isAuthError || e.isHashBroken) throw e;
+    if (!recorded) Mon.recordRequest(queryName, performance.now() - started, false);
     if (attempt <= state.maxRetries) {
       log(`⚠️ 请求失败，3s 后重试: ${e.message}`, 'warn');
       await new Promise(r => setTimeout(r, 3000));
-      return getUserMedia(userId, cookie, count, cursor, attempt + 1);
+      return getTimelinePage(userId, cookie, count, cursor, attempt + 1, queryName);
     }
     throw e;
   }
 }
 
 // 解析媒体
-function extractMedia(tweets) {
+function extractMedia(tweets, options) {
+  // 转发 / 引用展开与多图序号都在 lib/utils.js，和单测共用同一份实现
+  if (window.XMD_Utils) return window.XMD_Utils.extractMedia(tweets, options);
   const images = [];
   const videos = [];
   const gifs = [];
@@ -1747,74 +1821,117 @@ function getNextCursor(timeline) {
 // 单账号抓取和批量抓取共用这一份。以前两边各写一套，改一处忘另一处
 // 就出过 bug（since_id 串号），所以现在只有这一个实现。
 // 返回 { totalFetched, newSinceId }，出错直接抛给调用方。
-async function fetchTimeline({ userId, cookie, maxTweets, sinceId }) {
+// 单条时间线的翻页循环：游标防循环、重复页检测、增量截止
+async function fetchTimelinePass({ userId, cookie, maxTweets, sinceId, queryName, label }) {
   let cursor = null;
   let totalFetched = 0;
   let pageCount = 0;
-  let lastTweetId = null;
-  let lastSinceId = sinceId;
+  let lastId = null;
+  let stalePages = 0;
+  const seenCursors = new Set();
+  const seenTweets = new Set();
+  const includeReposts = $('includeRetweets').checked;
 
   while (totalFetched < maxTweets && state.isFetching) {
-    const count = Math.min(maxTweets - totalFetched, 40);
+    const count = Math.min(maxTweets - totalFetched, 20);
     pageCount++;
-    log(`第 ${pageCount} 页请求 ${count} 条推文...`);
+    log(`[${label}] 第 ${pageCount} 页请求 ${count} 条推文...`);
 
-    const resp = await getUserMedia(userId, cookie, count, cursor);
+    const resp = await getTimelinePage(userId, cookie, count, cursor, 1, queryName);
     const tweets = flattenTweets(resp);
     if (tweets.length === 0) {
       log('已无更多推文', 'success');
       break;
     }
 
+    let fresh = tweets;
+    let hitOld = false;
     if (sinceId) {
       // 增量：只收比 sinceId 新的，遇到旧的说明到头了。
-      // 过滤逻辑在 lib/utils.js，和单元测试共用同一份实现。
-      const { fresh, maxId, hitOld } = filterNewTweets(tweets, sinceId);
-      if (hitOld) {
-        log('📍 遇到旧推文，停止抓取', 'success');
-        state.isFetching = false;
+      const filtered = filterNewTweets(tweets, sinceId);
+      fresh = filtered.fresh;
+      hitOld = filtered.hitOld;
+      if (hitOld) log('📍 遇到旧推文，停止翻页', 'success');
+      if (filtered.maxId && (!lastId || BigInt(filtered.maxId) > BigInt(lastId))) {
+        lastId = filtered.maxId;
       }
-      if (maxId && (!lastSinceId || BigInt(maxId) > BigInt(lastSinceId))) {
-        lastSinceId = maxId;
-      }
-      if (fresh.length === 0) break;
-      state.tweets.push(...fresh);
-      const media = extractMedia(fresh);
-      state.images.push(...media.images);
-      state.videos.push(...media.videos);
-      state.gifs.push(...media.gifs);
-      totalFetched += fresh.length;
-      if (!state.isFetching) break;
     } else {
-      state.tweets.push(...tweets);
       const maxId = maxTweetId(tweets);
-      if (maxId && (!lastTweetId || BigInt(maxId) > BigInt(lastTweetId))) {
-        lastTweetId = maxId;
-      }
-      const media = extractMedia(tweets);
-      state.images.push(...media.images);
-      state.videos.push(...media.videos);
-      state.gifs.push(...media.gifs);
-      totalFetched += tweets.length;
+      if (maxId && (!lastId || BigInt(maxId) > BigInt(lastId))) lastId = maxId;
     }
+
+    // X 偶尔会把同一页再吐一遍：按推文 id 去重，连续两页没新内容就停
+    const newTweets = fresh.filter(t => {
+      const id = t?.legacy?.id_str || t?.rest_id;
+      if (!id) return true;
+      if (seenTweets.has(id)) return false;
+      seenTweets.add(id);
+      return true;
+    });
+    stalePages = newTweets.length === 0 ? stalePages + 1 : 0;
+    if (stalePages >= 2) {
+      log('⚠️ 连续两页没有新内容，停止翻页', 'warn');
+      break;
+    }
+    if (hitOld && newTweets.length === 0) break;
+
+    state.tweets.push(...newTweets);
+    const media = extractMedia(newTweets, { includeReposts });
+    state.images.push(...media.images);
+    state.videos.push(...media.videos);
+    state.gifs.push(...media.gifs);
+    totalFetched += newTweets.length;
 
     setProgress(
       Math.min((totalFetched / maxTweets) * 100, 99),
-      `已抓取 ${tweets.length} 条推文`,
+      `[${label}] 已抓取 ${totalFetched} 条`,
       totalFetched,
       maxTweets
     );
-    log(`✓ 累计: ${totalFetched} 条, ${state.images.length} 图, ${state.videos.length} 视频, ${state.gifs.length} GIF`, 'success');
+    log(`✓ [${label}] 累计: ${totalFetched} 条, ${state.images.length} 图, ${state.videos.length} 视频, ${state.gifs.length} GIF`, 'success');
 
+    if (hitOld) break;
     cursor = getNextCursor(resp);
     if (!cursor) {
       log('已到达时间线末尾', 'success');
       break;
     }
+    if (seenCursors.has(cursor)) {
+      log('⚠️ X 返回了重复游标，停止翻页以免死循环', 'warn');
+      break;
+    }
+    seenCursors.add(cursor);
     await new Promise(r => setTimeout(r, 1500));
   }
 
-  return { totalFetched, newSinceId: lastSinceId || lastTweetId };
+  return { totalFetched, newSinceId: lastId };
+}
+
+// 媒体页（UserMedia）保证自己发的都在；帖子页（UserTweets）补上转发与引用推文的媒体
+async function fetchTimeline({ userId, cookie, maxTweets, sinceId }) {
+  const passes = [{ queryName: 'UserMedia', label: '媒体' }];
+  if ($('includeRetweets').checked && QUERIES.UserTweets) {
+    passes.push({ queryName: 'UserTweets', label: '含转发' });
+  }
+  let totalFetched = 0;
+  let newSinceId = null;
+  for (const pass of passes) {
+    if (!state.isFetching) break;
+    try {
+      const result = await fetchTimelinePass({ ...pass, userId, cookie, maxTweets, sinceId });
+      totalFetched += result.totalFetched;
+      if (result.newSinceId && (!newSinceId || BigInt(result.newSinceId) > BigInt(newSinceId))) {
+        newSinceId = result.newSinceId;
+      }
+    } catch (e) {
+      // 转发补抓失败不应拖垮整个任务：媒体页的结果保留，只告警
+      if (pass.queryName === 'UserMedia' || e.name === 'AbortError' || e.isAuthError || !state.isFetching) throw e;
+      log(`⚠️ 转发/引用补抓失败，已保留媒体页结果：${String(e.message).split('\n')[0]}`, 'warn');
+      Mon.recordError('fetch', `UserTweets: ${e.message}`);
+      if (e.isHashBroken) openAdvancedPanel();
+    }
+  }
+  return { totalFetched, newSinceId };
 }
 
 async function startFetch() {
@@ -1858,6 +1975,17 @@ async function startFetch() {
     log(`开始抓取用户 @${username}...`);
     setProgress(0, '正在获取用户信息...', 0, maxTweets);
 
+    // 本机模式：先用 X 前端 bundle 刷新 queryId（30 分钟内只做一次），hash 过期自愈
+    if (launcherInfo) {
+      try {
+        setProgress(0, '正在检测最新接口 hash...', 0, maxTweets);
+        const changed = await autoResolveQueries(cookie);
+        if (changed.length) log(`✓ 已从 X 前端自动更新 hash：${changed.join(', ')}`, 'success');
+      } catch (e) {
+        log(`ℹ️ 自动解析 hash 失败（${e.message}），继续用当前 hash`, 'warn');
+      }
+    }
+
     const user = await getUserId(username, cookie);
     state.userId = user.id;
     log(`✓ 找到用户: ${user.name} (@${user.screenName})`, 'success');
@@ -1875,16 +2003,29 @@ async function startFetch() {
     log(`抓取完成！${state.tweets.length} 条推文，${state.images.length} 图，${state.videos.length} 视频，${state.gifs.length} GIF`, 'success');
     setProgress(100, '抓取完成', totalFetched, maxTweets);
     renderMedia();
+    syncDownloadedFromDisk();
   } catch (e) {
     if (e.name === 'AbortError') {
       log('已停止抓取', 'error');
     } else {
       Mon.recordError('fetch', e.message);
+      // 本机模式：hash 过期且 30 分钟内没刷新过 → 立刻解析并重试一次
+      if (e.isHashBroken && launcherInfo && !arguments[0]) {
+        try {
+          const changed = await autoResolveQueries(state.cookie);
+          if (changed.length) {
+            log(`🔄 已自动更新 hash（${changed.join(', ')}），重新抓取...`, 'success');
+            return startFetch(true);
+          }
+        } catch (err) {
+          log(`自动解析 hash 失败：${err.message}`, 'error');
+        }
+      }
       log(`错误: ${e.message}`, 'error');
       toast('抓取失败: ' + e.message, 'error');
       if (e.isHashBroken) {
         openAdvancedPanel();
-        toast('接口已变更，请在「高级设置」里更新 hash', 'error', 6000);
+        toast(launcherInfo ? '自动更新 hash 后仍失败，请在「高级设置」里手动更新' : '接口已变更，请在「高级设置」里更新 hash', 'error', 6000);
       }
     }
   } finally {
@@ -2152,6 +2293,14 @@ function createMediaCard(item, idx, kind) {
   link.className = 'media-tweet-link';
   link.textContent = `查看原推文 #${item.tweetId}`;
   info.appendChild(link);
+  // 转发 / 引用来源标识
+  if (item.isRetweet || item.isQuote) {
+    const badge = document.createElement('span');
+    badge.className = 'media-badge';
+    const who = item.author ? ` @${item.author}` : '';
+    badge.textContent = item.isQuote ? `💬 引用${who}` : `🔁 转发${who}`;
+    info.appendChild(badge);
+  }
 
   const meta = document.createElement('div');
   meta.className = 'media-meta';
@@ -2240,57 +2389,181 @@ document.addEventListener('keydown', (e) => {
 // 下载
 // =============================================================================
 function getFilename(item) {
+  if (window.XMD_Utils) return window.XMD_Utils.getFilename(state.username, item);
   const ext = item.type === 'gif' || item.type === 'video' ? 'mp4' : 'jpg';
-  const date = item.createdAt.replace(/[^\w]/g, '_').slice(0, 10);
+  const date = (item.createdAt || '').replace(/[^\w]/g, '_').slice(0, 10);
   return sanitizeFilename(
     `${state.username}_${item.tweetId}_${date}.${ext}`
   );
 }
 
-function downloadMedia(item, btn) {
-  const a = document.createElement('a');
-  a.href = item.url;
-  a.download = getFilename(item);
-  a.target = '_blank';
-  a.rel = 'noopener noreferrer';
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-
+function markDownloaded(item, btn) {
   state.downloaded.add(item.url);
   persistDownloaded();
-  btn.classList.add('downloaded');
-  btn.innerHTML = '✓ 已下载';
-  btn.disabled = true;
+  if (btn) {
+    btn.classList.add('downloaded');
+    btn.innerHTML = '✓ 已下载';
+    btn.disabled = true;
+  }
 }
 
-async function downloadAll() {
-  const all = [...filteredData.images, ...filteredData.videos, ...filteredData.gifs];
-  if (all.length === 0) return toast('没有可下载的媒体', 'error');
-  if (!confirm(`将依次触发下载 ${all.length} 个文件\n\n浏览器可能会询问是否允许多文件下载。\n点击过下载按钮的文件会跳过。`)) return;
+// 本机模式：交给启动器落盘（Range 续传 + 失败重试），拿到真实结果才记为已下载
+async function saveToLauncher(item, signal) {
+  const resp = await fetch('/api/download', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ url: item.url, username: state.username, filename: getFilename(item) }),
+    signal,
+  });
+  const data = await resp.json().catch(() => null);
+  if (!resp.ok) throw new Error((data && data.error) || `下载失败（HTTP ${resp.status}）`);
+  return data; // { status: 'done' | 'skipped', file, bytes }
+}
 
-  log(`开始批量下载 ${all.length} 个文件...`);
-  const originalText = $('downloadAllBtn').innerHTML;
-  let i = 0;
-  for (const item of all) {
-    if (state.downloaded.has(item.url)) { i++; continue; }
+async function downloadMedia(item, btn) {
+  // 静态模式：浏览器直接点击下载，只能"触发"，无法确认是否真的保存
+  if (!launcherInfo) {
     const a = document.createElement('a');
     a.href = item.url;
     a.download = getFilename(item);
     a.target = '_blank';
+    a.rel = 'noopener noreferrer';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    state.downloaded.add(item.url);
-    i++;
-    $('downloadAllBtn').innerHTML = `<span class="spinner"></span> ${i} / ${all.length}`;
-    await new Promise(r => setTimeout(r, 400));
+    markDownloaded(item, btn);
+    return;
   }
-  persistDownloaded();
-  $('downloadAllBtn').innerHTML = originalText;
-  log('批量下载触发完成，请检查浏览器下载目录', 'success');
-  toast('下载已触发，请查看浏览器下载列表', 'success');
+  if (btn) { btn.disabled = true; btn.innerHTML = '<span class="spinner"></span> 下载中'; }
+  try {
+    const result = await saveToLauncher(item);
+    markDownloaded(item, btn);
+    toast(result.status === 'skipped' ? '文件已存在，已跳过' : `已保存到 ${launcherInfo.downloadDir}/${result.file}`, 'success');
+  } catch (e) {
+    if (e.name === 'AbortError') { if (btn) { btn.disabled = false; btn.innerHTML = '⬇️ 下载'; } return; }
+    if (btn) { btn.disabled = false; btn.innerHTML = '⬇️ 重试'; }
+    toast(e.message, 'error', 5000);
+  }
+}
+
+// 本机模式批量落盘：并发 2，逐个汇报真实结果；失败的留下可一键重试
+let batchAbort = null;
+
+async function runDiskBatch(items) {
+  const btn = $('downloadAllBtn');
+  batchAbort = new AbortController();
+  const queue = [...items];
+  const failures = [];
+  let saved = 0;
+  let skipped = 0;
+  btn.classList.add('running');
+  btn.innerHTML = `⏹ 停止下载 (0/${items.length})`;
+  log(`开始下载 ${items.length} 个文件到本机（并发 2，支持续传）...`);
+
+  const worker = async () => {
+    while (queue.length && !batchAbort.signal.aborted) {
+      const item = queue.shift();
+      try {
+        const result = await saveToLauncher(item, batchAbort.signal);
+        markDownloaded(item, null);
+        result.status === 'skipped' ? skipped++ : saved++;
+      } catch (e) {
+        if (batchAbort.signal.aborted) break;
+        failures.push({ item, error: e.message });
+        log(`✗ ${getFilename(item)}：${e.message}`, 'error');
+      }
+      const total = saved + skipped + failures.length;
+      btn.innerHTML = `⏹ 停止下载 (${total}/${items.length})`;
+      setProgress(Math.min((total / items.length) * 100, 99), `已保存 ${saved} · 已存在 ${skipped} · 失败 ${failures.length}`, total, items.length);
+    }
+  };
+
+  try {
+    await Promise.all([worker(), worker()]);
+  } finally {
+    batchAbort = null;
+    btn.classList.remove('running');
+    btn.innerHTML = '📥 全部下载到本机';
+  }
+
+  const stopped = queue.length > 0;
+  state.failedDownloads.push(...failures);
+  log(`下载${stopped ? '已停止' : '结束'}：新保存 ${saved}，已存在跳过 ${skipped}，失败 ${failures.length}`, failures.length ? 'warn' : 'success');
+  setProgress(100, `已保存 ${saved} · 已存在 ${skipped} · 失败 ${failures.length}`, items.length - queue.length, items.length);
+  if (failures.length) {
+    $('retryFailedBtn').style.display = '';
+    toast(`${failures.length} 个文件失败，可点「重试失败项」`, 'error', 6000);
+  } else if (!stopped) {
+    toast(`全部完成：新保存 ${saved} 个，跳过 ${skipped} 个`, 'success');
+  }
   renderLists();
+}
+
+async function retryFailedDownloads() {
+  const items = state.failedDownloads.map(f => f.item);
+  state.failedDownloads = [];
+  $('retryFailedBtn').style.display = 'none';
+  if (!items.length) return toast('没有失败的文件', 'success');
+  await runDiskBatch(items);
+}
+
+// 换了浏览器 / 清了缓存，也能从本机目录里认出已下载的文件
+async function syncDownloadedFromDisk() {
+  if (!launcherInfo || !state.username) return;
+  try {
+    const resp = await fetch(`/api/ls?user=${encodeURIComponent(state.username)}`, { cache: 'no-store' });
+    const data = await resp.json();
+    if (!resp.ok) return;
+    const names = new Set((data.files || []).map(f => f.name));
+    let marked = 0;
+    for (const item of [...state.images, ...state.videos, ...state.gifs]) {
+      if (names.has(getFilename(item)) && !state.downloaded.has(item.url)) {
+        state.downloaded.add(item.url);
+        marked++;
+      }
+    }
+    if (marked) {
+      log(`💾 本机目录里已有 ${marked} 个文件，已标记为已下载`, 'success');
+      renderLists();
+    }
+  } catch { /* 列表失败不影响展示 */ }
+}
+
+async function downloadAll() {
+  if (batchAbort) { batchAbort.abort(); return; }   // 下载中再点一次 = 停止
+  const all = [...filteredData.images, ...filteredData.videos, ...filteredData.gifs]
+    .filter(item => !state.downloaded.has(item.url));
+
+  // 静态模式：只能逐个触发浏览器下载
+  if (!launcherInfo) {
+    if (all.length === 0) return toast('没有可下载的媒体', 'error');
+    if (!confirm(`将依次触发下载 ${all.length} 个文件\n\n浏览器可能会询问是否允许多文件下载。`)) return;
+    log(`开始批量下载 ${all.length} 个文件...`);
+    const originalText = $('downloadAllBtn').innerHTML;
+    let i = 0;
+    for (const item of all) {
+      const a = document.createElement('a');
+      a.href = item.url;
+      a.download = getFilename(item);
+      a.target = '_blank';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      markDownloaded(item, null);
+      i++;
+      $('downloadAllBtn').innerHTML = `<span class="spinner"></span> ${i} / ${all.length}`;
+      await new Promise(r => setTimeout(r, 400));
+    }
+    $('downloadAllBtn').innerHTML = originalText;
+    log('批量下载触发完成，请检查浏览器下载目录（浏览器可能拦截部分文件，想要可靠落盘请用 npm start）', 'success');
+    toast('下载已触发，请查看浏览器下载列表', 'success');
+    renderLists();
+    return;
+  }
+
+  if (all.length === 0) return toast('没有可下载的媒体（或已全部保存）', 'success');
+  if (!confirm(`将下载 ${all.length} 个文件到本机目录\n\n${launcherInfo.downloadDir}/${state.username}/\n\n中途停止或断网后再点一次会接着下载，不会重复。`)) return;
+  await runDiskBatch(all);
 }
 
 async function downloadZip() {
@@ -3149,9 +3422,10 @@ function renderDiagnostics() {
 // =============================================================================
 // 事件绑定
 // =============================================================================
-$('fetchBtn').addEventListener('click', startFetch);
+$('fetchBtn').addEventListener('click', () => startFetch());
 $('stopBtn').addEventListener('click', stopFetch);
 $('downloadAllBtn').addEventListener('click', downloadAll);
+$('retryFailedBtn').addEventListener('click', retryFailedDownloads);
 $('downloadZipBtn').addEventListener('click', downloadZip);
 $('exportJsonBtn').addEventListener('click', exportJson);
 $('exportTweetsBtn').addEventListener('click', exportTweets);
@@ -3209,6 +3483,7 @@ function debounce(fn, delay) {
 loadPersisted();
 loadQueryHashes();
 renderBatchQueue();
+detectLauncher();
 
 // 高级设置面板
 $('advancedToggle').addEventListener('click', () => {
