@@ -1,14 +1,15 @@
-# X Media Downloader · 推特媒体下载器 v3.3
+# X Media Downloader · 推特媒体下载器 v3.4
 
-> 下载 X (Twitter) 账号的全部图片和视频，最高清晰度，零后端、纯静态、免费部署。支持多账号批量抓取、评论抓取、书签抓取、关注列表导出、PWA 离线使用。
+> 批量下载 X (Twitter) 账号下的全部图片、视频和 GIF（含转发与引用推文），最高清晰度。`npm start` 一条命令启动本机模式：文件真正落盘、断点续传、失败可重试；也可作为纯静态页面部署。
 
-![License](https://img.shields.io/badge/license-MIT-blue) ![No Backend](https://img.shields.io/badge/backend-none-green) ![Free Deploy](https://img.shields.io/badge/deploy-Netlify%20%7C%20CF%20Pages-brightgreen) ![v3.3](https://img.shields.io/badge/version-3.3-orange) ![PWA](https://img.shields.io/badge/PWA-supported-blueviolet)
+![License](https://img.shields.io/badge/license-MIT-blue) ![No Backend](https://img.shields.io/badge/backend-none-green) ![Free Deploy](https://img.shields.io/badge/deploy-Netlify%20%7C%20CF%20Pages-brightgreen) ![v3.4](https://img.shields.io/badge/version-3.4-orange) ![PWA](https://img.shields.io/badge/PWA-supported-blueviolet)
 
 ---
 
 ## 📋 目录
 
 - [项目简介](#项目简介)
+- [v3.4 新特性](#v34-新特性)
 - [v3.3 新特性](#v33-新特性)
 - [v3.2 新特性](#v32-新特性)
 - [v3.1 新特性](#v31-新特性)
@@ -33,17 +34,37 @@
 
 ## 项目简介
 
-**X Media Downloader** 是一个零后端的纯静态 Web 工具，用于批量下载 X (Twitter) 账号下的所有图片、视频和 GIF。
+**X Media Downloader** 用于批量下载 X (Twitter) 账号下的所有图片、视频和 GIF。有两种用法：
+
+| 模式 | 怎么用 | 适合谁 |
+|------|--------|--------|
+| **本机模式（推荐）** | `npm start`，自动打开浏览器，文件直接保存到本机 `downloads/<用户名>/` | 想真正把整个账号的媒体拉到本地的用户：断点续传、失败重试、换浏览器也能接着下 |
+| 静态模式 | 纯静态页面，可托管到 Netlify / Cloudflare Pages 等 | 只想浏览、筛选、导出清单的用户；下载依赖浏览器点击（见[限制](#静态模式的限制)） |
 
 **核心理念**：
 
-- 🎯 **零成本部署**：纯静态文件，可托管在 Netlify / Cloudflare Pages / Vercel 等免费平台
-- 🔐 **隐私优先**：Cookie 仅保存在你的浏览器本地，不上传任何服务器
-- ⚡ **即开即用**：打开网页就能用，不需要注册账号、不需要后端服务
+- 🎯 **零依赖**：本机模式只需要 Node.js ≥ 18，无需 `npm install`；静态模式纯文件
+- 🔐 **隐私优先**：Cookie 只在你自己的浏览器与本机启动器之间流转，不上传任何服务器
+- 🛡️ **可靠落盘**：服务端流式写入 `.part` 临时文件，完整后才改名；中断后续传、同一文件不重复下载
 - 🎬 **最高画质**：图片用 `?name=orig`，视频取 `video_info.variants` 中码率最高的 `mp4`
-- 📦 **ZIP 打包**：一键打包所有媒体 + 推文原文
+- 📦 **ZIP 打包**：一键打包所有媒体 + 推文原文（静态模式也可用）
 
 ---
+
+## v3.4 新特性
+
+| 新功能 | 说明 |
+|--------|------|
+| 🆕 **本机模式** | `npm start` 启动只监听 `127.0.0.1` 的零依赖启动器：托管页面、代理 X 接口（服务端补 Cookie / CSRF 头）、媒体直接落盘 |
+| 🆕 **包含转发 / 引用** | 同时抓取「媒体」与「帖子」两条时间线，转发（`TweetTimelineEntry` 与 `retweeted_status_result` 两种形态）和引用推文里的图片、视频都会收进来，卡片上标明来源；可一键关闭 |
+| 🆕 **断点续传 + 失败重试** | 单文件失败按指数退避重试并服从 `Retry-After`；批量完成后列出失败项，点「重试失败项」只补那几个；校验分片起点，避免拼出损坏文件 |
+| 🆕 **已下载状态以磁盘为准** | 本机模式每次抓取后从保存目录反查，换浏览器、清缓存后也不会重复下载 |
+| 🆕 **hash 自愈** | 本机模式抓取前自动从 X 前端 bundle 解析最新 `queryId`（30 分钟内只做一次），hash 过期不再需要手动更新 |
+| 🆕 **翻页更稳** | 游标重复即停止（防死循环）、连续两页无新内容即停止；转发补抓失败不拖垮整个任务，媒体页结果保留 |
+| ✅ **多图不覆盖** | 文件名带多图序号与真实扩展名（`用户名_推文id_序号_日期.jpg`） |
+| ✅ **测试加固** | 单测 124 → 164（落盘 / 启动器 / 转发解析），E2E 8 → 12（新增本机模式全链路：真实写盘、失败重试、不重复下载） |
+
+> 为什么需要本机模式：普通网页在浏览器里**无法设置 `Cookie` 请求头**（浏览器会静默丢弃），也补不上 `x-csrf-token`，所以纯静态页面对需要登录态的 X 接口基本不可用；而且 `<a download>` 只能"触发"下载，浏览器可能拦截、也无法确认文件是否真的保存。本机模式这两个问题都解决了。
 
 ## v3.3 新特性
 
@@ -144,28 +165,48 @@
 
 ## 快速开始
 
-### 方式 1：本地运行
+### 方式 1：本机模式（推荐，一条命令）
+
+只需要 [Node.js](https://nodejs.org/) ≥ 18，**不需要 `npm install`**：
 
 ```bash
 git clone https://github.com/Geek0ne/X-Media-Downloader.git
 cd X-Media-Downloader
+npm start
+```
+
+浏览器会自动打开 `http://127.0.0.1:8787`（端口被占时自动往后试）。页面上会出现「🖥️ 本机模式」横幅，文件保存到项目目录下的 `downloads/<用户名>/`（已加入 `.gitignore`，不会被提交）。
+
+可选参数：
+
+```bash
+npm start -- --port 9000        # 指定端口
+npm start -- --dir D:/X媒体     # 指定保存目录
+npm start -- --no-open          # 不自动打开浏览器
+npm start -- --proxy http://127.0.0.1:7890   # 指定代理
+npm start -- --no-proxy         # 强制直连
+```
+
+**需要代理才能访问 X 的网络环境**：启动器会自动识别 `HTTPS_PROXY` / `HTTP_PROXY` 环境变量和 Windows 系统代理（Clash / v2rayN 等设置的），并以代理模式重启自己；终端横幅里会打印当前走的代理。代理模式需要 Node.js ≥ 22.21（Node 自带的 `fetch` 代理支持）。
+
+三步完成一次批量下载：粘贴 Cookie → 输入用户名、点「🚀 抓取媒体」→ 点「📥 全部下载到本机」。
+
+### 方式 2：静态模式（Python / Node 起静态服务）
+
+```bash
 python3 -m http.server 8000
 # 浏览器打开 http://localhost:8000
 ```
 
-或使用 Node：
+或使用 Node：`npx serve .`。适合浏览、筛选、导出清单；**下载可靠性受限**，原因见[静态模式的限制](#静态模式的限制)。
 
-```bash
-npx serve .
-```
-
-### 方式 2：Netlify 拖拽部署（最简单）
+### 方式 3：Netlify 拖拽部署
 
 1. 访问 https://app.netlify.com/drop
 2. 把整个项目文件夹拖进去
 3. 等待 5-10 秒，得到一个 `xxx.netlify.app` 的 URL
 
-### 方式 3：Cloudflare Pages
+### 方式 4：Cloudflare Pages
 
 ```bash
 npm install -g wrangler
@@ -184,41 +225,45 @@ wrangler pages deploy . --project-name=x-media-downloader
 3. 切换到 `Network` 标签
 4. 刷新页面，点击任意请求
 5. 在 `Request Headers` 中找到 `cookie` 字段
-6. 复制整个 Cookie 字符串
+6. 复制整个 Cookie 字符串（要同时包含 `auth_token` 和 `ct0`）
 
 ### 第二步：配置工具
 
-1. 打开部署好的网页
+1. 打开页面（本机模式会自动打开）
 2. 粘贴 Cookie 到第一个输入框
 3. 输入目标用户名（不带 `@`）
-4. 设置最大推文数（默认 200）
-5. 勾选"记住 Cookie"和"增量抓取"
+4. 设置最大推文数（默认 200，**两条时间线各算一次**：媒体页 200 条 + 帖子页 200 条）
+5. 建议勾选"记住 Cookie"和"增量抓取"
+6. 「包含转发 / 引用推文」默认开启；只要账号自己发的就取消勾选，能少一半请求
 
 ### 第三步：抓取媒体
 
 点击「🚀 抓取媒体」按钮：
-- 限流自动重试（指数退避：2s → 8s → 18s）
-- 进度条 + 实时日志
-- 抓取完成后自动展示媒体列表
+
+- 本机模式会先静默检测最新接口 hash（30 分钟内只做一次），然后开始抓取
+- 先抓「媒体」时间线，再抓「帖子」时间线补上转发与引用；日志里用 `[媒体]` / `[含转发]` 区分
+- 限流自动重试并服从 `Retry-After`（退避：2s → 8s → 18s）
+- 游标重复或连续两页没有新内容会自动停止，不会死循环
+- 转发补抓失败只告警，媒体页的结果照常保留
+- 抓取完成后自动展示媒体列表；本机模式会从保存目录反查，已有文件直接标成「已下载」
 
 ### 第四步：浏览与下载
 
 - 切换「🖼️ 图片 / 🎬 视频 / 🎞️ GIF」Tab
 - 搜索框：按推文文本或 ID 搜索
 - 日期筛选：选择时间范围
+- 转发 / 引用的媒体卡片上有「🔁 转发 @作者」「💬 引用 @作者」标识
 - **点击缩略图**：打开 Lightbox 大图模式
-- **键盘快捷键**：
-  - `←` 上一张
-  - `→` 下一张
-  - `ESC` 关闭
+- **键盘快捷键**：`←` 上一张 / `→` 下一张 / `ESC` 关闭
 
 **高级操作**：
 
-- 「📥 全部下载」：依次触发所有文件下载
+- 「📥 全部下载到本机」（本机模式）：并发 2 逐个落盘，按钮上实时显示进度，再点一次即停止；结束后汇报「新保存 / 已存在 / 失败」
+- 「🔁 重试失败项」：有失败项时出现，只重试失败的那几个文件
 - 「📦 打包 ZIP 下载」：下载所有文件 + 推文原文 + README，浏览器内打包
 - 「📋 导出清单」：JSON 格式导出
 - 「📝 导出推文原文」：JSONL 格式导出
-- 「重置下载状态」：清空所有已下载标记
+- 「重置下载状态」：清空所有已下载标记（不影响磁盘文件）
 
 ---
 
@@ -229,19 +274,18 @@ wrangler pages deploy . --project-name=x-media-downloader
 ```
 用户输入 Cookie + 用户名
        ↓
-GraphQL API: UserByScreenName → 获取 user_id
+UserByScreenName → 获取 user_id
        ↓
-GraphQL API: UserMedia → 分页拉取推文
-       ↓
-解析每条推文的 extended_entities.media
-       ↓
-提取最高清 URL（图片 ?name=orig，视频最高 bitrate）
-       ↓
-渲染到 UI（三 Tab 列表 + Lightbox）
-       ↓
-用户操作：
-- 单个下载：<a download> 触发浏览器原生下载
-- ZIP 打包：JSZip 压缩后下载
+UserMedia（媒体页）── 分页 ──┐
+                             ├→ 展开转发 / 引用原推 → extended_entities.media
+UserTweets（帖子页，可选）── 分页 ──┘        ↓
+                              最高清 URL（图片 ?name=orig，视频最高 bitrate）
+                                            ↓
+                                   渲染到 UI（三 Tab 列表 + Lightbox）
+                                            ↓
+本机模式：POST /api/download → 启动器流式写入 downloads/<用户名>/xxx.part
+          → 校验完整后改名为正式文件 → 页面收到真实结果才标记「已下载」
+静态模式：<a download> 触发浏览器下载（无法确认是否保存）
 ```
 
 ### 关键 API 端点
@@ -249,12 +293,34 @@ GraphQL API: UserMedia → 分页拉取推文
 | 端点 | 用途 |
 |------|------|
 | `UserByScreenName` | 通过用户名解析 `user_id` |
-| `UserMedia` | 分页拉取用户发布的媒体推文 |
+| `UserMedia` | 分页拉取用户发布的媒体推文（账号自己发的） |
+| `UserTweets` | 帖子时间线，含转发与引用推文；用于补齐转发媒体（v3.4 新增） |
+
+### 本机启动器的本地接口
+
+只监听 `127.0.0.1`，拒绝非本机 `Host`（防 DNS 重绑定）和跨站 `Origin`（防网页驱动），只接受 JSON：
+
+| 接口 | 用途 |
+|------|------|
+| `GET /api/health` | 页面据此识别本机模式 |
+| `POST /api/gql` | 代理 X GraphQL，服务端补 `Cookie` / `x-csrf-token`（取自 Cookie 里的 `ct0`）与浏览器 UA；只放行 `api.x.com/graphql/*` |
+| `POST /api/resolve-queries` | 从 x.com 首页 → 前端 bundle 解析最新 `queryId` |
+| `POST /api/download` | 媒体落盘：只允许 `pbs.twimg.com` / `video.twimg.com`，Range 续传，`Content-Range` 起点校验 |
+| `GET /api/ls?user=` | 列出该账号已落盘的文件，供页面反查已下载状态 |
+
+### 静态模式的限制
+
+静态模式（Python / `npx serve` / Netlify 等）能正常完成页面展示、筛选、导出，但下载这条链路有两道绕不过去的浏览器限制：
+
+- **登录态接口可能不可用**：浏览器禁止网页脚本设置 `Cookie` 请求头（会静默丢弃），纯静态页面也补不上 `x-csrf-token`。页面仍会尝试直连，但在普通浏览器里往往会得到「Cookie 无效」
+- **下载只能"触发"**：`<a download>` 只是让浏览器弹出下载，可能被拦截多文件下载，页面无法得知文件是否真的保存
+
+想真正把整个账号的媒体拉到本地，请用 `npm start` 的本机模式。
 
 ### 增量抓取原理
 
 - 第一次抓取：记录最大 `tweet_id` 为 `since_id`，保存到 localStorage
-- 后续抓取：API 只返回 `id > since_id` 的推文，遇到旧推文自动停止
+- 后续抓取：翻页时只收 `id > since_id` 的推文，遇到旧推文自动停止
 - 这样既节省时间，又避免重复
 
 ### 限流重试机制
@@ -425,6 +491,38 @@ vercel --prod
 
 - 搜索是基于推文文本的，不是图片内容
 - 如果推文没有文字只有媒体，搜索会匹配推文 ID
+
+### Q9：`npm start` 报错或页面没出现「本机模式」横幅？
+
+- 需要 Node.js ≥ 18：`node -v` 检查
+- 端口被占时会自动往后试（8787 → 8789 …），以终端打印的地址为准
+- 请用终端打印的 `http://127.0.0.1:<端口>/` 打开，不要用局域网 IP 或其它域名（启动器会拒绝非本机 Host）
+- 手动打开过静态页面（如 `localhost:8000`）看到的仍是静态模式，两回事
+
+### Q10：抓取时报「X 接口已变更」/「接口地址不存在」？
+
+这是 X 更换 `queryId` 的典型表现。本机模式抓取前会自动从 X 前端 bundle 解析最新值；如果自动解析也失败（例如 X 改了页面结构），按[高级设置里的步骤](#使用教程)手动填入新 hash 即可，所有接口都支持手动覆盖。
+
+### Q11：下载中断了怎么办？
+
+- 本机模式：再点一次「📥 全部下载到本机」，已完成的文件直接跳过，未完成的 `.part` 用 Range 接着传
+- 中途想停：下载中再点一次同一个按钮即可
+- 有失败项：点「🔁 重试失败项」只补那几个，不会重复下载已成功的
+- 想全部重下：「重置下载状态」清掉标记，并手动删除 `downloads/<用户名>/` 里的文件
+
+### Q12：为什么某个账号只抓到一部分？
+
+- 「最大推文数」默认 200，两条时间线各算一次；想抓更早就调大它
+- 转发与引用推文默认只补抓最近 200 条帖子里的；取消勾选「包含转发」则不抓
+- 受保护账号需要用已获授权的 Cookie 才能抓到
+
+### Q13：本机模式抓取 / 下载报 `fetch failed`、连接超时？
+
+多半是到 X 的网络不通。浏览器能打开 x.com 不代表终端能——启动器运行在你的终端环境里，需要：
+
+- 已设置 `HTTPS_PROXY` / `HTTP_PROXY` 环境变量，或 Windows 系统代理处于开启状态（启动器会自动识别并以代理模式重启，横幅里会打印），或手动 `npm start -- --proxy http://127.0.0.1:7890`
+- Node.js ≥ 22.21（终端横幅会提示）
+- 代理软件放行终端进程；TUN / 增强模式开着的话通常无需配置
 
 ---
 
